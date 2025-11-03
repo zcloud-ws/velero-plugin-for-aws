@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -61,6 +62,7 @@ const (
 	enableSharedConfigKey          = "enableSharedConfig"
 	taggingKey                     = "tagging"
 	checksumAlgKey                 = "checksumAlgorithm"
+	deletionProtectionPatternsKey  = "deletionProtectionPatterns"
 )
 
 type s3Interface interface {
@@ -75,17 +77,18 @@ type s3PresignInterface interface {
 }
 
 type ObjectStore struct {
-	log                  logrus.FieldLogger
-	s3                   s3Interface
-	preSignS3            s3PresignInterface
-	s3Uploader           *manager.Uploader
-	kmsKeyID             string
-	sseCustomerKey       string
-	sseCustomerKeyMd5    string
-	signatureVersion     string
-	serverSideEncryption string
-	tagging              string
-	checksumAlg          string
+	log                      logrus.FieldLogger
+	s3                       s3Interface
+	preSignS3                s3PresignInterface
+	s3Uploader               *manager.Uploader
+	kmsKeyID                 string
+	sseCustomerKey           string
+	sseCustomerKeyMd5        string
+	signatureVersion         string
+	serverSideEncryption     string
+	tagging                  string
+	checksumAlg              string
+	deletionProtectionPattern *regexp.Regexp
 }
 
 func newObjectStore(logger logrus.FieldLogger) *ObjectStore {
@@ -109,6 +112,7 @@ func (o *ObjectStore) Init(config map[string]string) error {
 		enableSharedConfigKey,
 		taggingKey,
 		checksumAlgKey,
+		deletionProtectionPatternsKey,
 	); err != nil {
 		return err
 	}
@@ -248,6 +252,17 @@ func (o *ObjectStore) Init(config map[string]string) error {
 	} else {
 		o.checksumAlg = string(types.ChecksumAlgorithmCrc32)
 	}
+
+	// Parse deletion protection pattern (single regex)
+	if patternStr := config[deletionProtectionPatternsKey]; patternStr != "" {
+		re, err := regexp.Compile(patternStr)
+		if err != nil {
+			return errors.Wrapf(err, "invalid deletion protection pattern: %s", patternStr)
+		}
+		o.deletionProtectionPattern = re
+		o.log.WithField("pattern", patternStr).Info("Deletion protection pattern configured")
+	}
+
 	return nil
 }
 
@@ -471,7 +486,25 @@ func (o *ObjectStore) ListObjects(bucket, prefix string) ([]string, error) {
 	return ret, nil
 }
 
+// isProtectedFromDeletion checks if a key matches the deletion protection pattern (regex)
+func (o *ObjectStore) isProtectedFromDeletion(key string) (bool, string) {
+	if o.deletionProtectionPattern != nil && o.deletionProtectionPattern.MatchString(key) {
+		return true, o.deletionProtectionPattern.String()
+	}
+	return false, ""
+}
+
 func (o *ObjectStore) DeleteObject(bucket, key string) error {
+	// Check if the object is protected from deletion
+	if protected, pattern := o.isProtectedFromDeletion(key); protected {
+		o.log.WithFields(logrus.Fields{
+			"bucket":  bucket,
+			"key":     key,
+			"pattern": pattern,
+		}).Warn("Skipping deletion of protected object")
+		return nil
+	}
+
 	input := &s3.DeleteObjectInput{
 		Bucket: aws.String(bucket),
 		Key:    aws.String(key),

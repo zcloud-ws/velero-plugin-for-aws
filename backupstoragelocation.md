@@ -136,9 +136,35 @@ spec:
 
     # The checksum algorithm to use for uploading objects to S3.
     # The Supported values are  "CRC32",  "CRC32C", "SHA1", "SHA256".
-    # If the value is set as empty string "", no checksum will be calculated and attached to 
+    # If the value is set as empty string "", no checksum will be calculated and attached to
     # the request headers.
     #
     # Optional (defaults to "CRC32")
     checksumAlgorithm: "CRC32"
+
+    # Regular expression pattern to protect objects from deletion.
+    # Objects matching this regex pattern will not be deleted when Velero attempts to delete them.
+    # Instead, a warning will be logged and the deletion will be silently skipped (no error returned).
+    # This is useful for protecting important files like configuration, metadata, or specific backups.
+    #
+    # Supported regex syntax (Go regexp package):
+    # - ".*" matches any sequence of characters (including path separators)
+    # - "." matches any single character
+    # - ".{n}" matches exactly n characters
+    # - "[0-9]" matches any digit, "[a-z]" matches any lowercase letter
+    # - "^" anchors to the beginning of the string
+    # - "$" anchors to the end of the string
+    # - "|" alternation operator for multiple patterns (e.g., "pattern1|pattern2")
+    # - Use "\\" to escape special characters (e.g., "\\." for a literal dot)
+    #
+    # Examples:
+    # - ".*\\.log$" - Protect all files ending with .log
+    # - ".*important-.*" - Protect all files containing "important-"
+    # - "^backups/.*\\.json$" - Protect all JSON files under the backups/ directory
+    # - "^zfs.*pvc.*-.{14}$" - Protect ZFS snapshots with 14-char timestamps
+    # - "^zfs.*pvc.*-.{14}$|.*-.{14}-logs\\.gz$" - Protect ZFS snapshots OR compressed logs
+    # - ".*\\.(log|json|xml)$" - Protect all .log, .json, and .xml files
+    #
+    # Optional (defaults to empty "", which means no deletion protection)
+    deletionProtectionPatterns: "^zfs.*pvc.*-.{14}$|.*-.{14}-logs\\.gz$"
 ```

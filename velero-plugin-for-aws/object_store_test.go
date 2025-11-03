@@ -18,10 +18,12 @@ package main
 
 import (
 	"context"
+	"regexp"
+	"testing"
+
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
-	"testing"
 
 	"github.com/pkg/errors"
 	"github.com/stretchr/testify/assert"
@@ -245,6 +247,205 @@ func TestValidChecksumAlg(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			assert.Equal(t, tc.expected, validChecksumAlg(tc.input))
+		})
+	}
+}
+
+func TestIsProtectedFromDeletion(t *testing.T) {
+	tests := []struct {
+		name              string
+		pattern           string
+		key               string
+		expectedProtected bool
+		expectedPattern   string
+	}{
+		{
+			name:              "no pattern, no protection",
+			pattern:           "",
+			key:               "backups/my-backup.tar.gz",
+			expectedProtected: false,
+			expectedPattern:   "",
+		},
+		{
+			name:              "exact match",
+			pattern:           "^backups/important\\.tar\\.gz$",
+			key:               "backups/important.tar.gz",
+			expectedProtected: true,
+			expectedPattern:   "^backups/important\\.tar\\.gz$",
+		},
+		{
+			name:              "regex extension match",
+			pattern:           ".*\\.log$",
+			key:               "backups/application.log",
+			expectedProtected: true,
+			expectedPattern:   ".*\\.log$",
+		},
+		{
+			name:              "regex prefix match",
+			pattern:           ".*important-.*",
+			key:               "backups/important-backup.tar.gz",
+			expectedProtected: true,
+			expectedPattern:   ".*important-.*",
+		},
+		{
+			name:              "full path regex",
+			pattern:           "^backups/.*\\.json$",
+			key:               "backups/metadata.json",
+			expectedProtected: true,
+			expectedPattern:   "^backups/.*\\.json$",
+		},
+		{
+			name:              "no match",
+			pattern:           ".*\\.log$|.*important-.*",
+			key:               "backups/regular-backup.tar.gz",
+			expectedProtected: false,
+			expectedPattern:   "",
+		},
+		{
+			name:              "multiple patterns with alternation, second matches",
+			pattern:           ".*\\.log$|.*\\.json$|.*\\.tar\\.gz$",
+			key:               "backups/data.json",
+			expectedProtected: true,
+			expectedPattern:   ".*\\.log$|.*\\.json$|.*\\.tar\\.gz$",
+		},
+		{
+			name:              "regex matches across path separators",
+			pattern:           ".*\\.log$",
+			key:               "logs/2024/application.log",
+			expectedProtected: true,
+			expectedPattern:   ".*\\.log$",
+		},
+		{
+			name:              "single character regex",
+			pattern:           ".*backup-.\\.tar\\.gz$",
+			key:               "backups/backup-1.tar.gz",
+			expectedProtected: true,
+			expectedPattern:   ".*backup-.\\.tar\\.gz$",
+		},
+		{
+			name:              "character range pattern",
+			pattern:           ".*backup-[0-9]\\.tar\\.gz$",
+			key:               "backups/backup-5.tar.gz",
+			expectedProtected: true,
+			expectedPattern:   ".*backup-[0-9]\\.tar\\.gz$",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var compiledPattern *regexp.Regexp
+			if tc.pattern != "" {
+				compiledPattern = regexp.MustCompile(tc.pattern)
+			}
+
+			o := &ObjectStore{
+				log:                       newLogger(),
+				deletionProtectionPattern: compiledPattern,
+			}
+
+			protected, pattern := o.isProtectedFromDeletion(tc.key)
+
+			assert.Equal(t, tc.expectedProtected, protected)
+			assert.Equal(t, tc.expectedPattern, pattern)
+		})
+	}
+}
+
+func TestDeleteObjectWithProtection(t *testing.T) {
+	pvcRegex := "zfs.*pvc.*-.{14}$|zfs.*pvc.*-.{14}\\.backup$"
+	tests := []struct {
+		name         string
+		pattern      string
+		key          string
+		expectDelete bool
+	}{
+		{
+			name:         "delete allowed, no pattern",
+			pattern:      "",
+			key:          "backups/regular.tar.gz",
+			expectDelete: true,
+		},
+		{
+			name:         "delete blocked by pattern, no error returned",
+			pattern:      ".*\\.log$",
+			key:          "backups/application.log",
+			expectDelete: false,
+		},
+		{
+			name:         "delete allowed, pattern doesn't match",
+			pattern:      ".*\\.log$",
+			key:          "backups/data.tar.gz",
+			expectDelete: true,
+		},
+		{
+			name:         "delete blocked by alternation pattern",
+			pattern:      ".*\\.xml$|.*\\.json$",
+			key:          "backups/metadata.json",
+			expectDelete: false,
+		},
+		{
+			name:         "delete blocked by zfs pattern with UUID wildcards",
+			pattern:      pvcRegex,
+			key:          "/backups/bkp-name/zfs-bkp-name-pvc-2a968e10-499d-45ee-b815-2b55896d7636-bkp-name-20251028163038",
+			expectDelete: false,
+		},
+		{
+			name:         "delete allowed when file has extension not in pattern",
+			pattern:      pvcRegex,
+			key:          "/backups/bkp-name/zfs-bkp-name-pvc-2a968e10-499d-45ee-b815-2b55896d7636-bkp-name-20251028163038.zfsvol",
+			expectDelete: true,
+		},
+		{
+			name:         "delete allowed when file has extension not in pattern",
+			pattern:      pvcRegex,
+			key:          "/backups/bkp-name/zfs-bkp-name-pvc-2a968e10-499d-45ee-b815-2b55896d7636-bkp-name-20251028163038.backup",
+			expectDelete: false,
+		},
+		{
+			name:         "delete blocked by zfs pattern with different UUID",
+			pattern:      pvcRegex,
+			key:          "/backups/bkp-name/zfs-bkp-name-pvc-35f8e444-06f7-4e52-92a3-3f1fcfb144c3-bkp-name-20251028163038",
+			expectDelete: false,
+		},
+		{
+			name:         "delete blocked by logs pattern",
+			pattern:      pvcRegex,
+			key:          "/backups/bkp-name/bkp-name-20251028181057-logs.gz",
+			expectDelete: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			s := new(mockS3)
+
+			var compiledPattern *regexp.Regexp
+			if tc.pattern != "" {
+				compiledPattern = regexp.MustCompile(tc.pattern)
+			}
+
+			o := &ObjectStore{
+				log:                       newLogger(),
+				s3:                        s,
+				deletionProtectionPattern: compiledPattern,
+			}
+
+			bucket := "test-bucket"
+
+			if tc.expectDelete {
+				// Mock should expect DeleteObject to be called
+				s.On("DeleteObject", context.Background(), &s3.DeleteObjectInput{
+					Bucket: aws.String(bucket),
+					Key:    aws.String(tc.key),
+				}).Return(&s3.DeleteObjectOutput{}, nil)
+			}
+
+			err := o.DeleteObject(bucket, tc.key)
+
+			// Should never return error, even when protected
+			require.NoError(t, err)
+
+			s.AssertExpectations(t)
 		})
 	}
 }
