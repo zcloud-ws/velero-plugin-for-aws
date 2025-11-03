@@ -352,7 +352,7 @@ func TestIsProtectedFromDeletion(t *testing.T) {
 }
 
 func TestDeleteObjectWithProtection(t *testing.T) {
-	pvcRegex := "^zfs.*pvc.*-.{14}$|^zfs.*pvc.*-.{14}\\.backup$"
+	pvcRegex := "zfs.*pvc.*-.{14}$|zfs.*pvc.*-.{14}\\.backup$"
 	tests := []struct {
 		name         string
 		pattern      string
@@ -386,31 +386,31 @@ func TestDeleteObjectWithProtection(t *testing.T) {
 		{
 			name:         "delete blocked by zfs pattern with UUID wildcards",
 			pattern:      pvcRegex,
-			key:          "zfs-bkp-name-pvc-2a968e10-499d-45ee-b815-2b55896d7636-bkp-name-20251028163038",
+			key:          "/backups/bkp-name/zfs-bkp-name-pvc-2a968e10-499d-45ee-b815-2b55896d7636-bkp-name-20251028163038",
 			expectDelete: false,
 		},
 		{
 			name:         "delete allowed when file has extension not in pattern",
 			pattern:      pvcRegex,
-			key:          "zfs-bkp-name-pvc-2a968e10-499d-45ee-b815-2b55896d7636-bkp-name-20251028163038.zfsvol",
+			key:          "/backups/bkp-name/zfs-bkp-name-pvc-2a968e10-499d-45ee-b815-2b55896d7636-bkp-name-20251028163038.zfsvol",
 			expectDelete: true,
 		},
 		{
 			name:         "delete allowed when file has extension not in pattern",
 			pattern:      pvcRegex,
-			key:          "zfs-bkp-name-pvc-2a968e10-499d-45ee-b815-2b55896d7636-bkp-name-20251028163038.backup",
+			key:          "/backups/bkp-name/zfs-bkp-name-pvc-2a968e10-499d-45ee-b815-2b55896d7636-bkp-name-20251028163038.backup",
 			expectDelete: false,
 		},
 		{
 			name:         "delete blocked by zfs pattern with different UUID",
 			pattern:      pvcRegex,
-			key:          "zfs-bkp-name-pvc-35f8e444-06f7-4e52-92a3-3f1fcfb144c3-bkp-name-20251028163038",
+			key:          "/backups/bkp-name/zfs-bkp-name-pvc-35f8e444-06f7-4e52-92a3-3f1fcfb144c3-bkp-name-20251028163038",
 			expectDelete: false,
 		},
 		{
 			name:         "delete blocked by logs pattern",
 			pattern:      pvcRegex,
-			key:          "bkp-name-20251028181057-logs.gz",
+			key:          "/backups/bkp-name/bkp-name-20251028181057-logs.gz",
 			expectDelete: true,
 		},
 	}
